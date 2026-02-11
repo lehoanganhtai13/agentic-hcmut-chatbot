@@ -1,0 +1,342 @@
+manifest:
+  version: "0.1.3"
+  schema: https://a2as.org/cert/schema
+  subject:
+    name: lehoanganhtai13/agentic-hcmut-chatbot
+    source: https://github.com/lehoanganhtai13/agentic-hcmut-chatbot
+    branch: main
+    commit: "5561778f"
+    scope: [chatbot/core/agents/__init__.py, chatbot/core/agents/agent.py, chatbot/core/agents/prompt.py, chatbot/core/agents/sub_agents/document_search_agent/__init__.py,
+      chatbot/core/agents/sub_agents/document_search_agent/agent.py, chatbot/core/agents/sub_agents/document_search_agent/prompt.py,
+      chatbot/core/agents/sub_agents/faq_search_agent/__init__.py, chatbot/core/agents/sub_agents/faq_search_agent/agent.py,
+      chatbot/core/agents/sub_agents/faq_search_agent/prompt.py, chatbot/core/agents/tools.py, chatbot/core/model_clients/llm/google/config.py,
+      chatbot/workflow/chatbot_inference.py]
+  issued:
+    by: A2AS.org
+    at: '2026-02-11T16:56:53Z'
+    url: https://a2as.org/certified/agents/lehoanganhtai13/agentic-hcmut-chatbot
+  signatures:
+    digest: sha256:x-tjCs2uOp6YT4Iuhhz8wO3mp1ZpznAXIKbCBTnpwyQ
+    key: ed25519:Ld-e6vA1I7SJvZC7xsSfd5VTz_J8WPzQ1Jn1YtzN4aM
+    sig: ed25519:pVsnOikxc_fh0Nc2bYo1ZwMv36XCG2TYkHyKSK_NRcmkGS1PfnUPz6BGP5fZgszYBgl5vhkcvJceeoe2hw5OAQ
+
+agents:
+  agent:
+    type: instance
+    models: [gemini-2.0-flash]
+    params:
+      name: enterprise_assistant
+      instruction: [Help user accessing their file systems]
+      function: create_agent
+  agent.create_agent.1:
+    type: factory
+    models: [gemini-2.5-flash]
+    tools: [MCPToolset.1]
+    mcp: [MCPToolset.1]
+    params:
+      name: faq_search_agent
+      description: FAQ search agent to find relevant FAQs about HCMUT.
+      instruction: instruction.format(max_retries=3)
+      before_model_callback: setup_before_model_call
+      after_agent_callback: process_after_agent_call
+      output_key: searched_faqs_{query_index}
+      generate_content_config:
+        class: GenerateContentConfig
+        temperature: "0.1"
+        automatic_function_calling: types.AutomaticFunctionCallingConfig(maximum_remote_calls=3)
+      planner: BuiltInPlanner
+      function: create_agent
+  agent.create_agent.2:
+    type: factory
+    models: [gemini-2.5-flash]
+    tools: [search_information]
+    params:
+      name: hcmut_information_manager
+      before_model_callback: setup_before_model_call
+      before_agent_callback: init_session_state
+      after_model_callback: after_model_call
+      after_agent_callback: process_after_agent_call
+      generate_content_config:
+        class: GenerateContentConfig
+        temperature: "0.2"
+        top_p: "0.1"
+        automatic_function_calling: types.AutomaticFunctionCallingConfig(maximum_remote_calls=3)
+      planner: BuiltInPlanner
+      function: create_agent
+      instance: agent
+  handler_agent:
+    type: instance
+    params:
+      name: search_agent_{query_index}
+      description: Search for relevant FAQs and documents.
+      function: create_search_agent
+      instance: agent
+      sub_agents: [faq_search_agent, document_search_agent]
+  master_search_agent:
+    type: instance
+    params:
+      name: master_batch_query_processor
+      description: Processes multiple queries in parallel, each by a dedicated handler agent.
+      function: search_information
+      sub_agents: [per_query_handler_agents]
+  root_agent:
+    type: instance
+    models: [gemini-2.5-flash]
+    tools: [MCPToolset]
+    mcp: [MCPToolset.0]
+    params:
+      name: document_search_agent
+      description: Document search agent to find relevant documents about HCMUT.
+      instruction: instruction.format(max_retries=3)
+      before_model_callback: setup_before_model_call
+      after_model_callback: after_model_call
+      after_agent_callback: process_after_agent_call
+      output_key: searched_documents_{query_index}
+      generate_content_config:
+        class: GenerateContentConfig
+        temperature: "0.1"
+        automatic_function_calling: types.AutomaticFunctionCallingConfig(maximum_remote_calls=3)
+      planner: BuiltInPlanner
+      function: create_agent
+
+models:
+  gemini-2.0-flash:
+    type: literal
+    agents: [agent]
+  gemini-2.5-flash:
+    type: literal
+    agents: [root_agent, agent.create_agent.1, agent.create_agent.2]
+
+tools:
+  MCPToolset:
+    type: mcp
+    agents: [root_agent]
+    params:
+      class: MCPToolset
+      mcp_server: MCPToolset
+  MCPToolset.1:
+    type: mcp
+    agents: [agent.create_agent.1]
+    params:
+      class: MCPToolset
+      mcp_server: MCPToolset.1
+  search_information:
+    type: function
+    agents: [agent.create_agent.2]
+    params:
+      description: |-
+        Search for relevant information based on the provided queries.
+        This function creates a parallel agent for each query, which in turn creates
+        sub-agents for searching FAQs and documents.
+
+        Args:
+            queries (List[str]): A list of queries to search for.
+            tool_context (ToolContext): The context in which the tool is being used.
+
+        Returns:
+            str: The result of the search.
+
+mcp:
+  MCPToolset.0:
+    type: network
+    url: http://document-server:8000/sse
+    agents: [agent, root_agent]
+    params:
+      class: MCPToolset
+      connection_type: SseConnectionParams
+      instance: MCPToolset
+  MCPToolset.1:
+    type: network
+    url: http://faq-server:8000/sse
+    agents: [agent, agent.create_agent.1]
+    params:
+      class: MCPToolset
+      connection_type: SseConnectionParams
+  remote_tools:
+    type: network
+    url: http://localhost:8001/mcp/sse
+    params:
+      class: MCPToolset
+      method: from_server
+      connection_type: SseServerParams
+      async_exit_stack: common_exit_stack
+
+teams:
+  agent.1:
+    type: parallel
+    agents: [agent.1, faq_search_agent, document_search_agent]
+  master_search_agent:
+    type: parallel
+    agents: [master_search_agent, per_query_handler_agents]
+
+imports:
+  agent: agent
+  agent_tool: google.adk.tools.agent_tool
+  Any: typing.Any
+  APIError: google.genai.errors.APIError
+  AsyncExitStack: contextlib.AsyncExitStack
+  asyncio: asyncio
+  BaseLLM: chatbot.core.model_clients.llm.base_llm.BaseLLM
+  BaseModel: pydantic.BaseModel
+  BuiltInPlanner: google.adk.planners.BuiltInPlanner
+  Callable: typing.Callable
+  CallbackContext: google.adk.agents.callback_context.CallbackContext
+  CallServerLLMError: chatbot.core.model_clients.llm.exceptions.CallServerLLMError
+  CompletionResponse: chatbot.core.model_clients.llm.base_class.CompletionResponse
+  CompletionResponseAsyncGen: chatbot.core.model_clients.llm.base_class.CompletionResponseAsyncGen
+  CompletionResponseGen: chatbot.core.model_clients.llm.base_class.CompletionResponseGen
+  create_document_search_agent: sub_agents.document_search_agent.agent.create_agent
+  create_faq_search_agent: sub_agents.faq_search_agent.agent.create_agent
+  datetime: datetime.datetime
+  Dict: typing.Dict
+  DOCUMENT_SEARCH_INSTRUCTION_PROMPT: prompt.DOCUMENT_SEARCH_INSTRUCTION_PROMPT
+  FAQ_SEARCH_INSTRUCTION_PROMPT: prompt.FAQ_SEARCH_INSTRUCTION_PROMPT
+  genai: google.genai
+  GoogleAIClientLLM: chatbot.core.model_clients.llm.google.llm.GoogleAIClientLLM
+  GoogleAIClientLLMConfig: chatbot.core.model_clients.llm.google.config.GoogleAIClientLLMConfig
+  InMemorySessionService: google.adk.sessions.InMemorySessionService
+  List: typing.List
+  LlmAgent: google.adk.agents.LlmAgent
+  LLMBackend: chatbot.core.model_clients.llm.base_class.LLMBackend
+  LLMConfig: chatbot.core.model_clients.llm.base_class.LLMConfig
+  LlmRequest: google.adk.models.LlmRequest
+  LlmResponse: google.adk.models.LlmResponse
+  logging: logging
+  MANAGER_AGENT_INSTRUCTION_PROMPT: prompt.MANAGER_AGENT_INSTRUCTION_PROMPT
+  MCPToolset: google.adk.tools.mcp_tool.mcp_toolset.MCPToolset
+  Optional: typing.Optional
+  os: os
+  ParallelAgent: google.adk.agents.ParallelAgent
+  Runner: google.adk.runners.Runner
+  SchemaLike: chatbot.core.model_clients.llm.google.config.SchemaLike
+  search_information: tools.search_information
+  SseConnectionParams: google.adk.tools.mcp_tool.mcp_toolset.SseConnectionParams
+  SseServerParams: google.adk.tools.mcp_tool.mcp_toolset.SseServerParams
+  ToolContext: google.adk.tools.ToolContext
+  Type: typing.Type
+  types: google.genai.types
+  Union: typing.Union
+
+functions:
+  __init__:
+    type: sync
+    module: chatbot.core.model_clients.llm.google.llm
+    args: [self, config]
+  _initialize_llm:
+    type: sync
+    module: chatbot.core.model_clients.llm.google.llm
+    args: [self]
+    params:
+      returns: None
+  _make_generate_config:
+    type: sync
+    module: chatbot.core.model_clients.llm.google.llm
+    args: [self]
+    params:
+      returns: types.GenerateContentConfig
+  _validate_config:
+    type: sync
+    module: chatbot.core.model_clients.llm.google.config
+    args: [self]
+    params:
+      returns: None
+  acomplete:
+    type: async
+    module: chatbot.core.model_clients.llm.google.llm
+    args: [self, prompt]
+    params:
+      returns: CompletionResponse
+  after_model_call:
+    type: sync
+    module: chatbot.core.agents.agent
+    args: [callback_context, llm_response]
+    params:
+      returns: Optional[LlmResponse]
+  astream_complete:
+    type: async
+    module: chatbot.core.model_clients.llm.google.llm
+    args: [self, prompt]
+    params:
+      returns: CompletionResponseAsyncGen
+  complete:
+    type: sync
+    module: chatbot.core.model_clients.llm.google.llm
+    args: [self, prompt]
+    params:
+      returns: CompletionResponse
+  create_agent:
+    type: sync
+    module: chatbot.core.agents.agent
+    params:
+      returns: LlmAgent
+  create_search_agent:
+    type: async
+    module: chatbot.core.agents.tools
+    args: [query, query_index]
+    params:
+      returns: ParallelAgent
+  init_session_state:
+    type: sync
+    module: chatbot.core.agents.agent
+    args: [callback_context]
+    params:
+      returns: None
+  process_after_agent_call:
+    type: sync
+    module: chatbot.core.agents.agent
+    args: [callback_context]
+    params:
+      returns: Optional[types.Content]
+  search_information:
+    type: async
+    module: chatbot.core.agents.tools
+    args: [queries, tool_context]
+    params:
+      returns: str
+  setup_before_model_call:
+    type: sync
+    module: chatbot.core.agents.agent
+    args: [callback_context, llm_request]
+    params:
+      returns: Optional[LlmResponse]
+  stream_complete:
+    type: sync
+    module: chatbot.core.model_clients.llm.google.llm
+    args: [self, prompt]
+    params:
+      returns: CompletionResponseGen
+
+variables:
+  OTEL_SDK_DISABLED:
+    type: env
+    params:
+      caller: [os.environ]
+
+networks:
+  document-server:
+    type: api
+    actions: [connect]
+    urls: [/sse]
+    protocols: [http]
+    ports: ["8000"]
+    params:
+      caller: [McpToolset]
+      links: [MCPToolset]
+  faq-server:
+    type: api
+    actions: [connect]
+    urls: [/sse]
+    protocols: [http]
+    ports: ["8000"]
+    params:
+      caller: [McpToolset]
+      links: [MCPToolset]
+  localhost:
+    type: api
+    actions: [connect]
+    urls: [/mcp/sse]
+    protocols: [http]
+    ports: ["8001"]
+    params:
+      caller: [from_server, create_agent]
+      links: [MCPToolset, url]
